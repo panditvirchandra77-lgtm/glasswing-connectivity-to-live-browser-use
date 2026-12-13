@@ -1,0 +1,7 @@
+*.log
+config.env
+chrome-profile/
+.secrets/
+.password.txt
+__pycache__/
+*.pid
