@@ -70,3 +70,16 @@ FLOWS[chat_id] = {"task": "...", "state": "active"}   # browser task ke baad set
 - Naya Agent page ka current state dekh ke OTP bhar deta hai (Chrome persistent)
 
 **Fix:** pehle har message par naya Agent banne se pichla context lost hota tha. Ab `FLOWS` memory me save hota hai (restart pe bhi).
+
+## 6.9 Live commentary (Telegram)
+
+Browser-use Agent ke **har step** ko Telegram par mirror karta hai (jaise Glasswing):
+
+- `🔧 step 3: page inspect kar raha hoon...`
+- `🔧 step 7: screenshot le raha hoon...`
+- `✅ done (15 steps, 58s)`
+- `⚠️ gotcha: captcha ...`
+
+**Kaise:** `logging.getLogger("browser_use.agent.loop")` par `TGStepHandler` attach karta hai jo
+step logs ko simplify karke `send_text` se bhejta hai (2s throttle). `LIVE["chat_id"]` set hota hai
+run_agent ke dauran — isliye sirf active chat ko commentary jati hai.

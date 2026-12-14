@@ -18,6 +18,8 @@ import time
 import urllib.request
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+import logging
+import threading
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 
@@ -137,14 +139,81 @@ def persona_reply(chat_id, text):
     return reply
 
 # ---------- browser-use agent ----------
-def run_agent(task_text):
+# LIVE commentary: browser-use ke har step ko Telegram par mirror karo
+LIVE = {"chat_id": None, "last": 0.0, "step": 0}
+LIVE_LOCK = threading.Lock()
+
+# browser-use step log -> simplified Hinglish commentary
+STEP_SIMP = [
+    ("new_tab", "naya tab khol raha hoon"),
+    ("goto", "page khol raha hoon"),
+    ("page_info", "page padh raha hoon"),
+    ("screenshot", "screenshot le raha hoon"),
+    ("click", "click kar raha hoon"),
+    ("type", "type kar raha hoon"),
+    ("fill", "field bhar raha hoon"),
+    ("select", "select kar raha hoon"),
+    ("cdp", "page inspect kar raha hoon"),
+    ("js", "script chala raha hoon"),
+    ("print", "check kar raha hoon"),
+    ("wait", "wait kar raha hoon"),
+]
+
+def _simp_step(text):
+    for key, hindi in STEP_SIMP:
+        if key in text:
+            return hindi
+    return text[:40]
+
+class TGStepHandler(logging.Handler):
+    """browser_use.agent.loop ke log records ko Telegram par bhejo."""
+    def emit(self, record):
+        if LIVE.get("chat_id") is None:
+            return
+        msg = record.getMessage()
+        if not msg:
+            return
+        chat_id = LIVE["chat_id"]
+        low = msg.lower()
+        now = time.time()
+        # throttle: 2s ke andar sirf ek message (spam nahi)
+        with LIVE_LOCK:
+            if now - LIVE["last"] < 2.0:
+                return
+            LIVE["last"] = now
+        # simplify + send
+        import re as _re
+        m = _re.search(r"step (\d+): (.+)", msg)
+        if m:
+            n = m.group(1)
+            action = _simp_step(m.group(2))
+            send_text(chat_id, f"🔧 step {n}: {action}...")
+        elif "completed in" in low:
+            send_text(chat_id, f"✅ done ({msg.split('completed in',1)[-1].strip()})")
+        elif "gotcha" in low:
+            send_text(chat_id, f"⚠️ {msg[:150]}")
+        elif "error" in low:
+            send_text(chat_id, f"❌ {msg[:150]}")
+
+# handler permanently attach (module load par) — LIVE chat se use hota hai
+_loop_logger = logging.getLogger("browser_use.agent.loop")
+if not any(isinstance(h, TGStepHandler) for h in _loop_logger.handlers):
+    _loop_logger.addHandler(TGStepHandler())
+
+def run_agent(task_text, chat_id=None):
     async def _run():
         from browser_use import Browser, Agent
         from browser_use.llm import ChatOpenAI
         llm = ChatOpenAI(model=LLM_MODEL, api_key=LLM_API_KEY, base_url=LLM_BASE_URL)
         browser = Browser(cdp_url=CDP_URL)
         agent = Agent(task=task_text, llm=llm, browser=browser)
-        result = await agent.run()
+        if chat_id:
+            LIVE["chat_id"] = chat_id
+        try:
+            result = await agent.run()
+        finally:
+            if chat_id and LIVE.get("chat_id") == chat_id:
+                LIVE["chat_id"] = None
         out = [f"status: {result.status} | steps: {result.steps}"]
         if result.text:
             out.append(result.text)
@@ -232,7 +301,7 @@ def handle(chat_id, text, msg_id):
         send_text(chat_id, "🤖 pichla flow yaad hai — OTP bhar raha hoon...", msg_id)
         task = continuation_task(flow, otp_code, text)
         try:
-            res = run_agent(task)
+            res = run_agent(task, chat_id=chat_id)
         except Exception as e:
             res = f"❌ agent fail: {e}"
         send_text(chat_id, res, msg_id)
@@ -247,7 +316,7 @@ def handle(chat_id, text, msg_id):
     if is_browser_task(text):
         send_text(chat_id, "🤖 agent noVNC Chrome me kaam kar raha hai...", msg_id)
         try:
-            res = run_agent(text)
+            res = run_agent(text, chat_id=chat_id)
         except Exception as e:
             res = f"❌ agent fail: {e}"
         send_text(chat_id, res, msg_id)
