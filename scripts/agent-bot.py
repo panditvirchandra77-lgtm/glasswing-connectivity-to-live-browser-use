@@ -72,6 +72,7 @@ def save_memory(mem):
 MEM = load_memory()
 HISTORY = MEM.setdefault("history", {})   # chat_id -> [{role, content}]
 FACTS = MEM.setdefault("facts", [])        # durable facts
+FLOWS = MEM.setdefault("flows", {})        # chat_id -> {task, site, state, ts}  (OTP/flow continuation)
 
 # ---------- telegram ----------
 def log(msg):
@@ -163,6 +164,45 @@ def is_browser_task(text):
         return True
     return False
 
+# ---------- OTP / flow continuation ----------
+import re
+OTP_RE = re.compile(r"(?:^|[^\d])(\d{4,6})(?:[^\d]|$)")
+OTP_WORDS = ["otp", "code", "verify", "send otp", "otp aaya", "otp hai", "submit otp"]
+
+def detect_otp(text):
+    """Return (code, is_otp_msg). Code None agar pure text message hai."""
+    t = text.strip()
+    low = t.lower()
+    # explicit OTP words -> continuation
+    if any(w in low for w in OTP_WORDS):
+        m = OTP_RE.search(t)
+        code = m.group(1) if m else None
+        return code, True
+    # sirf 4-6 digit (OTP hi ho sakta hai) + flow pending
+    m = OTP_RE.fullmatch(t)
+    if m:
+        return m.group(1), True
+    return None, False
+
+def set_flow(chat_id, task):
+    FLOWS[str(chat_id)] = {"task": task, "site": "", "state": "active", "ts": time.time()}
+    save_memory(MEM)
+
+def clear_flow(chat_id):
+    FLOWS.pop(str(chat_id), None)
+    save_memory(MEM)
+
+def continuation_task(flow, otp_code, user_text):
+    """OTP/code ke liye continuation task — pichla context preserve."""
+    task = flow.get("task", "")
+    if otp_code:
+        return (f"Ye kaam continue karo (pichla context): {task}\n"
+                f"Ab page par OTP/verification code field hai — usme {otp_code} daalo aur submit/verify karo. "
+                f"Agar OTP field abhi visible nahi hai to page ka current state dekho aur sahi field me code daalo.")
+    return (f"Ye kaam continue karo (pichla context): {task}\n"
+            f"User ne OTP/verification ke liye bheja: {user_text}. "
+            f"Page par OTP field me ye code bharo aur submit karo.")
+
 # ---------- handler ----------
 def handle(chat_id, text, msg_id):
     if chat_id not in ALLOWED:
@@ -180,8 +220,28 @@ def handle(chat_id, text, msg_id):
         return
     if low == "/reset":
         HISTORY.pop(str(chat_id), None)
+        FLOWS.pop(str(chat_id), None)
         save_memory(MEM)
         send_text(chat_id, "🧹 memory clear ho gayi.", msg_id)
+        return
+
+    # --- OTP/code continuation (pichla flow yaad rakho) ---
+    otp_code, is_otp = detect_otp(text)
+    flow = FLOWS.get(str(chat_id))
+    if is_otp and flow and flow.get("state") == "active":
+        send_text(chat_id, "🤖 pichla flow yaad hai — OTP bhar raha hoon...", msg_id)
+        task = continuation_task(flow, otp_code, text)
+        try:
+            res = run_agent(task)
+        except Exception as e:
+            res = f"❌ agent fail: {e}"
+        send_text(chat_id, res, msg_id)
+        clear_flow(chat_id)
+        h = HISTORY.setdefault(str(chat_id), [])
+        h.append({"role": "user", "content": text})
+        h.append({"role": "assistant", "content": f"(OTP continuation done) {res[:120]}"})
+        HISTORY[str(chat_id)] = h[-20:]
+        save_memory(MEM)
         return
 
     if is_browser_task(text):
@@ -191,10 +251,12 @@ def handle(chat_id, text, msg_id):
         except Exception as e:
             res = f"❌ agent fail: {e}"
         send_text(chat_id, res, msg_id)
-        # memory: browser task bhi record
+        # flow yaad rakho (OTP/continue ke liye)
+        set_flow(chat_id, text)
+        # memory: browser task bhi record (asli task)
         h = HISTORY.setdefault(str(chat_id), [])
         h.append({"role": "user", "content": text})
-        h.append({"role": "assistant", "content": "(browser task done)"})
+        h.append({"role": "assistant", "content": f"(browser task done) {res[:120]}"})
         HISTORY[str(chat_id)] = h[-20:]
         save_memory(MEM)
     else:

@@ -56,3 +56,17 @@ Agent ne khud captcha read + type kiya = **fully autonomous**.
 ## 6.7 Done
 
 Bot fully independent — Glasswing-style, browser-use Agent live noVNC Chrome me.
+
+## 6.8 OTP / code continuation (flow memory)
+
+Jab login task chalta hai aur OTP aata hai, bot **pichla flow yaad rakhta hai**:
+
+```python
+FLOWS[chat_id] = {"task": "...", "state": "active"}   # browser task ke baad set
+```
+
+- User `OTP 123456` ya `123456` bhejta hai → bot detect karta hai (`detect_otp`)
+- Bot **continuation task** banata hai: "pichla kaam continue karo — OTP field me <code> daalo, verify karo"
+- Naya Agent page ka current state dekh ke OTP bhar deta hai (Chrome persistent)
+
+**Fix:** pehle har message par naya Agent banne se pichla context lost hota tha. Ab `FLOWS` memory me save hota hai (restart pe bhi).
